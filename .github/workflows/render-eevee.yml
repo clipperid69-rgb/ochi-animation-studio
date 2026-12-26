@@ -109,6 +109,11 @@ jobs:
           path: frames
           merge-multiple: true
 
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
       - name: Gabung jadi MP4
         run: |
           ls frames | wc -l
