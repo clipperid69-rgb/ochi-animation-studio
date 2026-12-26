@@ -1,0 +1,123 @@
+name: Render EEVEE
+
+on:
+  workflow_dispatch:
+    inputs:
+      scene_script:
+        description: "Script scene Blender (path di repo)"
+        default: "scenes/test_scene.py"
+        required: true
+      frame_start:
+        description: "Frame awal"
+        default: "1"
+        required: true
+      frame_end:
+        description: "Frame akhir"
+        default: "30"
+        required: true
+      chunks:
+        description: "Jumlah potongan paralel"
+        default: "6"
+        required: true
+  push:
+    branches: [main]
+    paths:
+      - "scenes/**"
+      - ".github/workflows/render-eevee.yml"
+
+env:
+  BLENDER_VERSION: "5.3.1"
+  SCENE_SCRIPT: ${{ inputs.scene_script || 'scenes/test_scene.py' }}
+  FRAME_START: ${{ inputs.frame_start || '1' }}
+  FRAME_END: ${{ inputs.frame_end || '30' }}
+  CHUNKS: ${{ inputs.chunks || '6' }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.split.outputs.matrix }}
+    steps:
+      - id: split
+        shell: python
+        run: |
+          import json, os
+          start, end, chunks = int(os.environ["FRAME_START"]), int(os.environ["FRAME_END"]), int(os.environ["CHUNKS"])
+          total = end - start + 1
+          size = -(-total // chunks)
+          parts = []
+          for i in range(chunks):
+              s = start + i * size
+              e = min(end, s + size - 1)
+              if s <= e:
+                  parts.append({"chunk": i, "start": s, "end": e})
+          print("Potongan:", parts)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"matrix={json.dumps({'include': parts})}\n")
+
+  render:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Blender
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Unduh Blender
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          curl -L --fail -o blender.tar.xz "https://mirrors.ocf.berkeley.edu/blender/release/Blender5.3/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          echo "32949925325bb85ee4273ea4c05841aa7abad81c5549c1543409f6824bc182fe  blender.tar.xz" | sha256sum -c -
+          tar -xf blender.tar.xz
+          mv "blender-${BLENDER_VERSION}-linux-x64" blender
+          rm blender.tar.xz
+
+      - name: Install library grafis EGL
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1 libgl1-mesa-dri
+
+      - name: Render potongan frame ${{ matrix.start }}-${{ matrix.end }}
+        env:
+          FRAME_START: ${{ matrix.start }}
+          FRAME_END: ${{ matrix.end }}
+          OUTPUT_DIR: frames
+        run: |
+          time ./blender/blender -b --python "$SCENE_SCRIPT" -a
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.chunk }}
+          path: frames/*.png
+          retention-days: 7
+
+  merge:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          path: frames
+          merge-multiple: true
+
+      - name: Gabung jadi MP4
+        run: |
+          ls frames | wc -l
+          ffmpeg -y -framerate 30 -i frames/frame_%04d.png \
+            -c:v libx264 -pix_fmt yuv420p -crf 18 output.mp4
+          ffprobe -v error -show_entries format=duration -of csv=p=0 output.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hasil-render
+          path: output.mp4
+          retention-days: 14
